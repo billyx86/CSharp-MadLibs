@@ -20,6 +20,11 @@ jobs:
         # no Mono install is needed) and the smoke tests below drive the
         # net8.0 build.
         run: dotnet build MadLib/MadLib.csproj
+      - name: Unit tests (Story logic, issue #28)
+        # Zero-dependency console test runner exercising Story.Fill,
+        # Story.CheckSlots / FindUnknownTokens, Program.FindStory, and
+        # Program.IsYes directly without running Main.
+        run: dotnet run --project MadLib.Tests/MadLib.Tests.csproj
       - name: "Smoke test (story 1: inputs flow into the story)"
         run: |
           OUT=$(printf '1\npink\ndogs\nice cream\nfluffy\ncat\ngracefully\ntree\n\n' | dotnet MadLib/bin/Debug/net8.0/MadLib.dll)
