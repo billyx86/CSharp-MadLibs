@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Zero-dependency console test runner for MadLib (issue #28): plain C#
+    assertions with no test-framework NuGet packages. Exits 0 when every
+    assertion passes and exits non-zero on the first failure.
+  -->
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <RootNamespace>MadLib.Tests</RootNamespace>
+    <AssemblyName>MadLib.Tests</AssemblyName>
+    <Deterministic>true</Deterministic>
+    <WarningLevel>4</WarningLevel>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\MadLib\MadLib.csproj" />
+  </ItemGroup>
+
+</Project>

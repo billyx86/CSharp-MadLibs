@@ -3,122 +3,141 @@ using System.Text.RegularExpressions;
 
 namespace MadLib
 {
-    internal class Program
+    // A single blank in a story: the prompt to ask the player and the
+    // name of the word it collects. The name is written into the story
+    // template as {name}, and the same name may be used on several lines
+    // (e.g. the animal and verb in "The Hungry Fox" each appear twice).
+    internal class Slot
     {
-        // A single blank in a story: the prompt to ask the player and the
-        // name of the word it collects. The name is written into the story
-        // template as {name}, and the same name may be used on several lines
-        // (e.g. the animal and verb in "The Hungry Fox" each appear twice).
-        internal class Slot
-        {
-            public string Prompt;   // what to ask for
-            public string Name;     // placeholder token used in the template, e.g. "adjective"
-            public string Word;     // the word the player entered (filled in while playing)
+        public string Prompt;   // what to ask for
+        public string Name;     // placeholder token used in the template, e.g. "adjective"
+        public string Word;     // the word the player entered (filled in while playing)
 
-            public Slot(string prompt, string name)
+        public Slot(string prompt, string name)
+        {
+            Prompt = prompt;
+            Name = name;
+        }
+    }
+
+    // A story is now pure data (issue #17): a title, the slots to fill,
+    // and the template lines that turn those words into the finished
+    // story. Each template line uses {slot name} placeholders; printing
+    // the story just swaps every {name} for the word the player typed.
+    internal class Story
+    {
+        public string Title;
+        public Slot[] Slots;
+        public string[] Lines;
+
+        public Story(string title, Slot[] slots, string[] lines)
+        {
+            Title = title;
+            Slots = slots;
+            Lines = lines;
+
+            string error = CheckSlots(Title, Slots, Lines);
+            if (error != null)
             {
-                Prompt = prompt;
-                Name = name;
+                throw new InvalidOperationException(error);
             }
         }
 
-        // A story is now pure data (issue #17): a title, the slots to fill,
-        // and the template lines that turn those words into the finished
-        // story. Each template line uses {slot name} placeholders; printing
-        // the story just swaps every {name} for the word the player typed.
-        internal class Story
+        // Returns every {token} in lines that does not match any slot name
+        // (empty array when every placeholder is valid). Kept as a pure
+        // static helper so unit tests can check templates without exiting
+        // the process (issue #28).
+        internal static string[] FindUnknownTokens(Slot[] slots, string[] lines)
         {
-            public string Title;
-            public Slot[] Slots;
-            public string[] Lines;
-
-            public Story(string title, Slot[] slots, string[] lines)
+            string[] unknown = new string[0];
+            foreach (string line in lines)
             {
-                Title = title;
-                Slots = slots;
-                Lines = lines;
-                CheckSlots();
-            }
-
-            // Every {token} in the template must name a slot of this story,
-            // so a typo'd placeholder (issue #20) fails loudly at startup
-            // instead of printing the raw {token} in the finished story.
-            // Runs once per story as the data is built in Main; a story with
-            // an unknown token stops the program with a message naming the
-            // bad token and the story it belongs to.
-            private void CheckSlots()
-            {
-                foreach (string line in Lines)
+                MatchCollection tokens = Regex.Matches(line, @"\{([A-Za-z]+)\}");
+                foreach (Match token in tokens)
                 {
-                    MatchCollection tokens = Regex.Matches(line, @"\{([A-Za-z]+)\}");
-                    foreach (Match token in tokens)
+                    string name = token.Groups[1].Value;
+                    if (!HasSlot(slots, name))
                     {
-                        if (!HasSlot(token.Groups[1].Value))
-                        {
-                            Console.Error.WriteLine(
-                                "Story \"" + Title + "\" uses unknown token {" +
-                                token.Groups[1].Value + "}. Fix the template " +
-                                "or add a matching slot.");
-                            Environment.Exit(1);
-                        }
+                        Array.Resize(ref unknown, unknown.Length + 1);
+                        unknown[unknown.Length - 1] = name;
                     }
                 }
             }
+            return unknown;
+        }
 
-            private bool HasSlot(string name)
+        // Every {token} in the template must name a slot of this story,
+        // so a typo'd placeholder (issue #20) fails loudly at startup
+        // instead of printing the raw {token} in the finished story.
+        // Returns null when every token is valid, or an error message
+        // naming the bad token and the story it belongs to.
+        internal static string CheckSlots(string title, Slot[] slots, string[] lines)
+        {
+            string[] unknown = FindUnknownTokens(slots, lines);
+            if (unknown.Length == 0)
             {
+                return null;
+            }
+            return "Story \"" + title + "\" uses unknown token {" +
+                unknown[0] + "}. Fix the template or add a matching slot.";
+        }
+
+        private static bool HasSlot(Slot[] slots, string name)
+        {
+            for (int i = 0; i < slots.Length; i++)
+            {
+                if (slots[i].Name == name)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        // Ask for every slot's word, then print the finished story.
+        public void Play()
+        {
+            for (int i = 0; i < Slots.Length; i++)
+            {
+                Slots[i].Word = Program.ReadWord(Slots[i].Prompt);
+            }
+
+            Console.WriteLine();                       // Blank line before the story.
+            for (int i = 0; i < Lines.Length; i++)
+            {
+                Console.WriteLine(Fill(Lines[i]));     // Swap each {name} for its word.
+            }
+        }
+
+        // Replace every {slot name} in a line with that slot's word.
+        //
+        // The replacement runs in a single pass over the template, so a
+        // word the player typed is never scanned again. Sequential
+        // String.Replace calls did rescan the already-filled text, and a
+        // word that contained another slot's token was rewritten by the
+        // later replacement (issue #23).
+        internal string Fill(string line)
+        {
+            return Regex.Replace(line, "\\{([A-Za-z]+)\\}", delegate(Match match)
+            {
+                string name = match.Groups[1].Value;
                 for (int i = 0; i < Slots.Length; i++)
                 {
                     if (Slots[i].Name == name)
                     {
-                        return true;
+                        return Slots[i].Word;
                     }
                 }
-                return false;
-            }
-
-            // Ask for every slot's word, then print the finished story.
-            public void Play()
-            {
-                for (int i = 0; i < Slots.Length; i++)
-                {
-                    Slots[i].Word = ReadWord(Slots[i].Prompt);
-                }
-
-                Console.WriteLine();                       // Blank line before the story.
-                for (int i = 0; i < Lines.Length; i++)
-                {
-                    Console.WriteLine(Fill(Lines[i]));     // Swap each {name} for its word.
-                }
-            }
-
-            // Replace every {slot name} in a line with that slot's word.
-            //
-            // The replacement runs in a single pass over the template, so a
-            // word the player typed is never scanned again. Sequential
-            // String.Replace calls did rescan the already-filled text, and a
-            // word that contained another slot's token was rewritten by the
-            // later replacement (issue #23).
-            private string Fill(string line)
-            {
-                return Regex.Replace(line, "\\{([A-Za-z]+)\\}", delegate(Match match)
-                {
-                    string name = match.Groups[1].Value;
-                    for (int i = 0; i < Slots.Length; i++)
-                    {
-                        if (Slots[i].Name == name)
-                        {
-                            return Slots[i].Word;
-                        }
-                    }
-                    return match.Value;   // Not a slot of this story: keep it verbatim.
-                });
-            }
+                return match.Value;   // Not a slot of this story: keep it verbatim.
+            });
         }
+    }
 
+    internal class Program
+    {
         // The stories, as data (issue #16, #17). Adding a story is now just
         // adding another entry to this array - no changes to the game loop.
-        static Story[] GetStories()
+        internal static Story[] GetStories()
         {
             return new Story[]
             {
@@ -194,7 +213,7 @@ namespace MadLib
         //   * An empty or whitespace-only line is not a word, so it re-asks
         //     with the same prompt instead of formatting a broken story line
         //     like "Roses are" with nothing after it (issue #11).
-        static string ReadWord(string prompt)
+        internal static string ReadWord(string prompt)
         {
             while (true)
             {
@@ -216,22 +235,36 @@ namespace MadLib
         // Accepts the play-again answer. Anything yes-like (trimmed,
         // case-insensitive, so "Y", " y " and "yes" all count) plays again;
         // everything else ends the game (issue #10).
-        static bool IsYes(string answer)
+        internal static bool IsYes(string answer)
         {
+            if (answer == null)
+            {
+                return false;
+            }
             string trimmed = answer.Trim().ToLowerInvariant();
             return trimmed == "y" || trimmed == "yes";
         }
 
         // Finds the story a choice refers to (issue #24): a number from 1
         // up to the story count (the canonical form), or a title, or a
-        // prefix of one, case-insensitive. Returns null when nothing
-        // matches, or when a prefix fits more than one story ("the"
+        // prefix of one, case-insensitive and trimmed. Returns null when
+        // nothing matches, or when a prefix fits more than one story ("the"
         // matches The Hungry Fox and The Grumpy Dragon) so nothing ever
         // starts by accident.
-        static Story FindStory(Story[] stories, string choice)
+        internal static Story FindStory(Story[] stories, string choice)
         {
+            if (choice == null)
+            {
+                return null;
+            }
+            string trimmed = choice.Trim();
+            if (trimmed.Length == 0)
+            {
+                return null;
+            }
+
             int number;
-            if (int.TryParse(choice, out number)
+            if (int.TryParse(trimmed, out number)
                 && number >= 1
                 && number <= stories.Length)
             {
@@ -240,7 +273,7 @@ namespace MadLib
 
             // Not a number: the title, or the start of it, has to fit
             // exactly one story to count.
-            string lower = choice.ToLowerInvariant();
+            string lower = trimmed.ToLowerInvariant();
             Story match = null;
             int matches = 0;
             for (int i = 0; i < stories.Length; i++)
@@ -256,7 +289,18 @@ namespace MadLib
 
         static void Main(string[] args)
         {
-            Story[] stories = GetStories();
+            Story[] stories;
+            try
+            {
+                stories = GetStories();
+            }
+            catch (InvalidOperationException ex)
+            {
+                Console.Error.WriteLine(ex.Message);
+                Environment.Exit(1);
+                return;
+            }
+
             while (true)
             {
                 // Offer the stories and let the player pick one. The menu is
@@ -276,7 +320,7 @@ namespace MadLib
                 Story chosen = null;
                 while (chosen == null)
                 {
-                    chosen = FindStory(stories, choice.Trim());
+                    chosen = FindStory(stories, choice);
                     if (chosen == null)
                     {
                         // Built from the data like the menu prompt, so the
