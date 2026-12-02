@@ -130,14 +130,23 @@ funnier the word, the funnier the story.
 
 ## Tests
 
+The repository includes a zero-dependency unit test project (`MadLib.Tests`,
+**80 assertions**) that exercises `Story.Fill`, `Story.CheckSlots` /
+`Story.FindUnknownTokens`, `Program.FindStory`, and `Program.IsYes` directly
+without running `Main`:
+
+```sh
+dotnet run --project MadLib.Tests
+```
+
 The [CI workflow](.github/workflows/ci.yml) builds the program with the
-.NET SDK (`dotnet build`) and runs smoke tests that check each story fills
-its slots correctly, that a story can be picked by number or title, that a
-word containing a slot token is kept verbatim, that a story with an unknown
-token fails loudly at startup, that an end-of-file input ends cleanly rather
-than producing an empty story, and that invalid story choices, empty words,
-and yes-like play-again answers are handled as described in
-[Edge cases](#edge-cases).
+.NET SDK (`dotnet build`), runs the `MadLib.Tests` unit suite, and runs smoke
+tests that check each story fills its slots correctly, that a story can be
+picked by number or title, that a word containing a slot token is kept
+verbatim, that a story with an unknown token fails loudly at startup, that an
+end-of-file input ends cleanly rather than producing an empty story, and that
+invalid story choices, empty words, and yes-like play-again answers are
+handled as described in [Edge cases](#edge-cases).
 
 ## License
 

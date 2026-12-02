@@ -19,6 +19,9 @@ using System.Runtime.InteropServices;
 // COM, set the ComVisible attribute to true on that type.
 [assembly: ComVisible(false)]
 
+// Allow the unit test project to exercise internal helpers directly (issue #28).
+[assembly: InternalsVisibleTo("MadLib.Tests")]
+
 // The following GUID is for the ID of the typelib if this project is exposed to COM
 [assembly: Guid("d24207ed-9996-4da0-aee1-8bdc5956a983")]
 
