@@ -154,3 +154,128 @@ jobs:
               exit 1
             fi
           done
+
+  windows:
+    # Exercises the net472 executable on Windows (issue #29), mirroring the
+    # Ubuntu job's net8.0 smoke tests so both target frameworks are verified
+    # at runtime, not just compiled.
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install .NET SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Build (net472 + net8.0, issue #21)
+        run: dotnet build MadLib/MadLib.csproj
+      - name: "Smoke test (story 1: inputs flow into the story)"
+        shell: bash
+        run: |
+          OUT=$(printf '1\npink\ndogs\nice cream\nfluffy\ncat\ngracefully\ntree\n\n' | MadLib/bin/Debug/net472/MadLib.exe | tr -d '\r')
+          echo "$OUT" | grep -q 'Roses are pink'
+          echo "$OUT" | grep -q 'dogs are blue'
+          echo "$OUT" | grep -q 'I love ice cream'
+          echo "$OUT" | grep -q 'fluffy cat'
+          echo "$OUT" | grep -q 'dancing gracefully under the tree'
+      - name: "Smoke test (story 2: both templates selectable)"
+        shell: bash
+        run: |
+          OUT=$(printf '2\nsneaky\nfox\nkitchen\nchicken\nyelled\n\n' | MadLib/bin/Debug/net472/MadLib.exe | tr -d '\r')
+          echo "$OUT" | grep -q 'sneaky fox'
+          echo "$OUT" | grep -q 'sneaked into my kitchen'
+          echo "$OUT" | grep -q 'ate all of my chicken'
+          echo "$OUT" | grep -q 'I yelled'
+      - name: "Smoke test (story 3: The Grumpy Dragon selectable, #16)"
+        shell: bash
+        run: |
+          OUT=$(printf '3\n  fierce  \ndragon\ncave\ncheese\nROAR\nn\n' | MadLib/bin/Debug/net472/MadLib.exe | tr -d '\r')
+          echo "$OUT" | grep -q 'Long ago, a fierce dragon'
+          echo "$OUT" | grep -q 'lived in the cave.'
+          echo "$OUT" | grep -q 'It was always grumpy about its cheese.'
+          echo "$OUT" | grep -q '"ROAR!" it roared.'
+          LINE=$(echo "$OUT" | grep '^and it grumbled')
+          [ "$LINE" = "and it grumbled back into the cave." ]
+      - name: "Smoke test (play-again loop: 'y' re-enters, 'n' exits)"
+        shell: bash
+        run: |
+          OUT=$(printf '1\npink\ndogs\nice cream\nfluffy\ncat\ngracefully\ntree\ny\n2\nsneaky\nfox\nkitchen\nchicken\nyelled\nn\n' | MadLib/bin/Debug/net472/MadLib.exe | tr -d '\r')
+          [ "$(echo "$OUT" | grep -c 'Welcome to Mad Libs!')" -eq 2 ]
+          [ "$(echo "$OUT" | grep -c 'Play again?')" -eq 2 ]
+      - name: "Smoke test (EOF ends cleanly, no empty story)"
+        shell: bash
+        run: |
+          OUT=$(printf '' | MadLib/bin/Debug/net472/MadLib.exe | tr -d '\r')
+          echo "$OUT" | grep -q 'No more input - goodbye'
+          ! echo "$OUT" | grep -q 'Roses are $'
+      - name: "Smoke test (EOF mid-story 2 ends cleanly)"
+        shell: bash
+        run: |
+          OUT=$(printf '2\nsneaky\n' | MadLib/bin/Debug/net472/MadLib.exe | tr -d '\r')
+          echo "$OUT" | grep -q 'No more input - goodbye'
+          ! echo "$OUT" | grep -q 'disappeared into the night'
+      - name: "Smoke test (invalid choice rejected, then valid re-choice works, #9)"
+        shell: bash
+        run: |
+          OUT=$(printf '9\nabc\n2\nsneaky\nfox\nkitchen\nchicken\nyelled\nn\n' | MadLib/bin/Debug/net472/MadLib.exe | tr -d '\r')
+          [ "$(echo "$OUT" | grep -c 'Invalid choice - please enter 1-3 or a story title.')" -eq 2 ]
+          echo "$OUT" | grep -q 'sneaky fox'
+          ! echo "$OUT" | grep -q 'Roses are'
+      - name: "Smoke test (a story can be selected by title or unique prefix, #24)"
+        shell: bash
+        run: |
+          OUT=$(printf 'The Hungry\nsneaky\nfox\nkitchen\nchicken\nyelled\nn\n' | MadLib/bin/Debug/net472/MadLib.exe | tr -d '\r')
+          echo "$OUT" | grep -q 'sneaky fox'
+          ! echo "$OUT" | grep -q 'Roses are'
+          OUT=$(printf 'THE GRUMPY\nfierce\ndragon\ncave\ncheese\nROAR\nn\n' | MadLib/bin/Debug/net472/MadLib.exe | tr -d '\r')
+          echo "$OUT" | grep -q 'Long ago, a fierce dragon'
+          OUT=$(printf 'the\nzzz\n1\npink\ndogs\nice cream\nfluffy\ncat\ngracefully\ntree\nn\n' | MadLib/bin/Debug/net472/MadLib.exe | tr -d '\r')
+          [ "$(echo "$OUT" | grep -c 'Invalid choice - please enter 1-3 or a story title.')" -eq 2 ]
+          echo "$OUT" | grep -q 'Roses are pink'
+      - name: "Smoke test (empty word re-asked, story still fills, #11)"
+        shell: bash
+        run: |
+          OUT=$(printf '1\n\n  \npink\ndogs\nice cream\nfluffy\ncat\ngracefully\ntree\nn\n' | MadLib/bin/Debug/net472/MadLib.exe | tr -d '\r')
+          [ "$(echo "$OUT" | grep -c "Please enter a word - it can't be empty.")" -eq 2 ]
+          echo "$OUT" | grep -q 'Roses are pink'
+      - name: "Smoke test (play-again accepts Y/yes/' y ', rejects N, #10)"
+        shell: bash
+        run: |
+          OUT=$(printf '1\npink\ndogs\nice cream\nfluffy\ncat\ngracefully\ntree\nY\n2\nsneaky\nfox\nkitchen\nchicken\nyelled\nn\n' | MadLib/bin/Debug/net472/MadLib.exe | tr -d '\r')
+          [ "$(echo "$OUT" | grep -c 'Welcome to Mad Libs!')" -eq 2 ]
+          OUT=$(printf '1\npink\ndogs\nice cream\nfluffy\ncat\ngracefully\ntree\nyes\n2\nsneaky\nfox\nkitchen\nchicken\nyelled\nn\n' | MadLib/bin/Debug/net472/MadLib.exe | tr -d '\r')
+          [ "$(echo "$OUT" | grep -c 'Welcome to Mad Libs!')" -eq 2 ]
+          OUT=$(printf '1\npink\ndogs\nice cream\nfluffy\ncat\ngracefully\ntree\n y \n2\nsneaky\nfox\nkitchen\nchicken\nyelled\nn\n' | MadLib/bin/Debug/net472/MadLib.exe | tr -d '\r')
+          [ "$(echo "$OUT" | grep -c 'Welcome to Mad Libs!')" -eq 2 ]
+          OUT=$(printf '1\npink\ndogs\nice cream\nfluffy\ncat\ngracefully\ntree\nN\n' | MadLib/bin/Debug/net472/MadLib.exe | tr -d '\r')
+          [ "$(echo "$OUT" | grep -c 'Welcome to Mad Libs!')" -eq 1 ]
+      - name: "Smoke test (whitespace-padded word is trimmed in the story, #13)"
+        shell: bash
+        run: |
+          OUT=$(printf '1\n  pink  \ndogs\nice cream\nfluffy\ncat\ngracefully\ntree\nn\n' | MadLib/bin/Debug/net472/MadLib.exe | tr -d '\r')
+          LINE=$(echo "$OUT" | grep '^Roses are')
+          [ "$LINE" = "Roses are pink" ]
+          OUT=$(printf '2\n sneaky \nfox\nkitchen\nchicken\nyelled\nn\n' | MadLib/bin/Debug/net472/MadLib.exe | tr -d '\r')
+          LINE=$(echo "$OUT" | grep '^Last night')
+          [ "$LINE" = "Last night, a sneaky fox" ]
+      - name: "Smoke test (a player word containing a slot token is kept verbatim, #23)"
+        shell: bash
+        run: |
+          OUT=$(printf '1\n{animal}\ndogs\nice cream\nfluffy\ncat\ngracefully\ntree\nn\n' | MadLib/bin/Debug/net472/MadLib.exe | tr -d '\r')
+          echo "$OUT" | grep -q 'Roses are {animal}'
+          echo "$OUT" | grep -q 'Just like fluffy cat'
+      - name: "Smoke test (a story with an unknown {token} fails loudly at startup, #20)"
+        shell: bash
+        run: |
+          # Build a throwaway copy of the source with a typo'd token in The
+          # Grumpy Dragon's template ({exclamtion}, which matches no slot)
+          # plus the real project file; running the net472 exe must exit
+          # non-zero and name the bad token.
+          mkdir -p /tmp/badstory
+          sed 's/{exclamation}/{exclamtion}/' MadLib/Program.cs > /tmp/badstory/Program.cs
+          cp MadLib/MadLib.csproj /tmp/badstory/MadLib.csproj
+          dotnet build /tmp/badstory/MadLib.csproj -f net472 -o /tmp/badstory/out -v q
+          if /tmp/badstory/out/MadLib.exe > /tmp/badstory/stdout.txt 2> /tmp/badstory/stderr.txt; then
+            echo "expected a non-zero exit for a story with an unknown token" >&2
+            exit 1
+          fi
+          grep -q 'exclamtion' /tmp/badstory/stderr.txt /tmp/badstory/stdout.txt

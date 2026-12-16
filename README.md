@@ -146,7 +146,9 @@ picked by number or title, that a word containing a slot token is kept
 verbatim, that a story with an unknown token fails loudly at startup, that an
 end-of-file input ends cleanly rather than producing an empty story, and that
 invalid story choices, empty words, and yes-like play-again answers are
-handled as described in [Edge cases](#edge-cases).
+handled as described in [Edge cases](#edge-cases). Both `net8.0` and `net472`
+targets are exercised in CI: the Linux job runs the `net8.0` build and the
+Windows job runs the `net472` executable through the same smoke inputs.
 
 ## License
 
