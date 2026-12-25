@@ -1,4 +1,6 @@
 using System;
+using System.IO;
+using System.Text.Json;
 using MadLib;
 
 namespace MadLib.Tests
@@ -19,6 +21,12 @@ namespace MadLib.Tests
             TestFindStoryByTitleAndPrefix();
             TestFindStoryTrimmedAndBlankInput();
             TestIsYes();
+            TestLoadStoriesMissingFileFallback();
+            TestLoadStoriesValidFixtureAndExtraKeys();
+            TestLoadStoriesUnknownTokenFails();
+            TestLoadStoriesDuplicateSlotNameFails();
+            TestLoadStoriesInvalidFixturesAndMalformedJson();
+            TestDefaultPackRoundTripsThroughJson();
 
             Console.WriteLine("All " + assertions + " assertions passed.");
         }
@@ -297,6 +305,278 @@ namespace MadLib.Tests
             AssertFalse(MadLib.Program.IsYes(null), "IsYes rejects null");
         }
 
+        // ---- Program.LoadStories / stories.json tests (issue #32) -----------
+
+        static void TestLoadStoriesMissingFileFallback()
+        {
+            WithTempDir(delegate(string dir)
+            {
+                bool loadedFromFile;
+                Story[] stories = MadLib.Program.LoadStories(dir, out loadedFromFile);
+                Story[] builtIn = MadLib.Program.GetStories();
+
+                AssertFalse(loadedFromFile, "Missing stories.json reports loadedFromFile=false");
+                AssertEqual(builtIn.Length, stories.Length, "Missing stories.json falls back to all 3 built-in stories");
+                for (int i = 0; i < builtIn.Length; i++)
+                {
+                    AssertEqual(
+                        builtIn[i].Title,
+                        stories[i].Title,
+                        "Fallback story #" + (i + 1) + " title matches GetStories()");
+                }
+
+                // Single-argument overload behaves identically.
+                Story[] singleArg = MadLib.Program.LoadStories(dir);
+                AssertEqual(builtIn.Length, singleArg.Length, "LoadStories(dir) returns built-in stories when file is missing");
+            });
+        }
+
+        static void TestLoadStoriesValidFixtureAndExtraKeys()
+        {
+            WithTempDir(delegate(string dir)
+            {
+                string json = @"{
+  ""schemaVersion"": 1,
+  ""stories"": [
+    {
+      ""title"": ""Space Picnic"",
+      ""author"": ""ignored-extra-key"",
+      ""slots"": [
+        { ""prompt"": ""Enter an adjective: "", ""name"": ""adjective"", ""hint"": ""ignored"" },
+        { ""prompt"": ""Enter a planet: "", ""name"": ""planet"" }
+      ],
+      ""lines"": [
+        ""We packed a {adjective} lunch"",
+        ""and flew to {planet}.""
+      ]
+    }
+  ]
+}";
+                File.WriteAllText(Path.Combine(dir, StoryFile.FileName), json);
+
+                bool loadedFromFile;
+                Story[] stories = MadLib.Program.LoadStories(dir, out loadedFromFile);
+
+                AssertTrue(loadedFromFile, "Valid stories.json reports loadedFromFile=true");
+                AssertEqual(1, stories.Length, "Valid stories.json loads the single custom story");
+                AssertEqual("Space Picnic", stories[0].Title, "Loaded story title matches fixture");
+                AssertEqual(2, stories[0].Slots.Length, "Loaded story slot count matches fixture");
+                AssertEqual("Enter an adjective: ", stories[0].Slots[0].Prompt, "First slot prompt matches fixture");
+                AssertEqual("adjective", stories[0].Slots[0].Name, "First slot name matches fixture");
+                AssertEqual("Enter a planet: ", stories[0].Slots[1].Prompt, "Second slot prompt matches fixture");
+                AssertEqual("planet", stories[0].Slots[1].Name, "Second slot name matches fixture");
+                AssertEqual(2, stories[0].Lines.Length, "Loaded story line count matches fixture");
+                AssertEqual("We packed a {adjective} lunch", stories[0].Lines[0], "First line matches fixture");
+                AssertEqual("and flew to {planet}.", stories[0].Lines[1], "Second line matches fixture");
+
+                stories[0].Slots[0].Word = "cosmic";
+                stories[0].Slots[1].Word = "Mars";
+                AssertEqual("We packed a cosmic lunch", stories[0].Fill(stories[0].Lines[0]), "Loaded story fills line 1");
+                AssertEqual("and flew to Mars.", stories[0].Fill(stories[0].Lines[1]), "Loaded story fills line 2");
+            });
+        }
+
+        static void TestLoadStoriesUnknownTokenFails()
+        {
+            WithTempDir(delegate(string dir)
+            {
+                string json = @"{
+  ""stories"": [
+    {
+      ""title"": ""Broken Rocket"",
+      ""slots"": [
+        { ""prompt"": ""Enter a noun: "", ""name"": ""noun"" }
+      ],
+      ""lines"": [
+        ""Launch the {noun} toward {galxy}!""
+      ]
+    }
+  ]
+}";
+                File.WriteAllText(Path.Combine(dir, StoryFile.FileName), json);
+
+                string message = AssertFails(
+                    delegate { MadLib.Program.LoadStories(dir); },
+                    "LoadStories throws on unknown template token");
+                AssertContains(message, "Broken Rocket", "Unknown token error names the story");
+                AssertContains(message, "{galxy}", "Unknown token error names the bad token");
+            });
+        }
+
+        static void TestLoadStoriesDuplicateSlotNameFails()
+        {
+            WithTempDir(delegate(string dir)
+            {
+                string json = @"{
+  ""stories"": [
+    {
+      ""title"": ""Double Trouble"",
+      ""slots"": [
+        { ""prompt"": ""Enter a noun: "", ""name"": ""noun"" },
+        { ""prompt"": ""Enter another noun: "", ""name"": ""noun"" }
+      ],
+      ""lines"": [
+        ""A {noun} met a {noun}.""
+      ]
+    }
+  ]
+}";
+                File.WriteAllText(Path.Combine(dir, StoryFile.FileName), json);
+
+                string message = AssertFails(
+                    delegate { MadLib.Program.LoadStories(dir); },
+                    "LoadStories throws on duplicate slot name");
+                AssertContains(message, "Double Trouble", "Duplicate slot error names the story");
+                AssertContains(message, "noun", "Duplicate slot error names the duplicated slot");
+            });
+        }
+
+        static void TestLoadStoriesInvalidFixturesAndMalformedJson()
+        {
+            string[] badCases = new string[]
+            {
+                // Malformed JSON
+                "{ not valid json",
+                // Wrong top-level shape (array instead of object)
+                "[]",
+                // Missing top-level stories array
+                "{ \"other\": [] }",
+                // Empty stories array
+                "{ \"stories\": [] }",
+                // Empty title
+                "{ \"stories\": [ { \"title\": \"\", \"slots\": [ { \"prompt\": \"P: \", \"name\": \"word\" } ], \"lines\": [ \"{word}\" ] } ] }",
+                // Missing title
+                "{ \"stories\": [ { \"slots\": [ { \"prompt\": \"P: \", \"name\": \"word\" } ], \"lines\": [ \"{word}\" ] } ] }",
+                // Empty slots list
+                "{ \"stories\": [ { \"title\": \"No Slots\", \"slots\": [], \"lines\": [ \"Hello\" ] } ] }",
+                // Empty lines list
+                "{ \"stories\": [ { \"title\": \"No Lines\", \"slots\": [ { \"prompt\": \"P: \", \"name\": \"word\" } ], \"lines\": [] } ] }",
+                // Empty slot prompt
+                "{ \"stories\": [ { \"title\": \"Empty Prompt\", \"slots\": [ { \"prompt\": \"  \", \"name\": \"word\" } ], \"lines\": [ \"{word}\" ] } ] }",
+                // Empty slot name
+                "{ \"stories\": [ { \"title\": \"Empty Name\", \"slots\": [ { \"prompt\": \"P: \", \"name\": \"\" } ], \"lines\": [ \"Hello\" ] } ] }",
+                // Non-letter slot name (violates {[A-Za-z]+})
+                "{ \"stories\": [ { \"title\": \"Bad Slot Name\", \"slots\": [ { \"prompt\": \"P: \", \"name\": \"bad_name1\" } ], \"lines\": [ \"Hello\" ] } ] }",
+            };
+
+            string[] labels = new string[]
+            {
+                "Malformed JSON throws",
+                "Non-object top-level JSON throws",
+                "Missing stories array throws",
+                "Empty stories array throws",
+                "Empty story title throws",
+                "Missing story title throws",
+                "Empty slots array throws",
+                "Empty lines array throws",
+                "Empty slot prompt throws",
+                "Empty slot name throws",
+                "Non-letter slot name throws",
+            };
+
+            for (int i = 0; i < badCases.Length; i++)
+            {
+                string payload = badCases[i];
+                string label = labels[i];
+                WithTempDir(delegate(string dir)
+                {
+                    File.WriteAllText(Path.Combine(dir, StoryFile.FileName), payload);
+                    AssertFails(delegate { MadLib.Program.LoadStories(dir); }, label);
+                });
+            }
+        }
+
+        // Drift guard: serializing the embedded GetStories() pack as JSON and
+        // loading it back through LoadStories() must preserve every story's
+        // title, slots, and lines identically.
+        static void TestDefaultPackRoundTripsThroughJson()
+        {
+            Story[] builtIn = MadLib.Program.GetStories();
+
+            string json;
+            using (MemoryStream stream = new MemoryStream())
+            {
+                using (Utf8JsonWriter writer = new Utf8JsonWriter(stream))
+                {
+                    writer.WriteStartObject();
+                    writer.WritePropertyName("stories");
+                    writer.WriteStartArray();
+                    for (int i = 0; i < builtIn.Length; i++)
+                    {
+                        writer.WriteStartObject();
+                        writer.WriteString("title", builtIn[i].Title);
+
+                        writer.WritePropertyName("slots");
+                        writer.WriteStartArray();
+                        for (int s = 0; s < builtIn[i].Slots.Length; s++)
+                        {
+                            writer.WriteStartObject();
+                            writer.WriteString("prompt", builtIn[i].Slots[s].Prompt);
+                            writer.WriteString("name", builtIn[i].Slots[s].Name);
+                            writer.WriteEndObject();
+                        }
+                        writer.WriteEndArray();
+
+                        writer.WritePropertyName("lines");
+                        writer.WriteStartArray();
+                        for (int l = 0; l < builtIn[i].Lines.Length; l++)
+                        {
+                            writer.WriteStringValue(builtIn[i].Lines[l]);
+                        }
+                        writer.WriteEndArray();
+
+                        writer.WriteEndObject();
+                    }
+                    writer.WriteEndArray();
+                    writer.WriteEndObject();
+                }
+                json = System.Text.Encoding.UTF8.GetString(stream.ToArray());
+            }
+
+            WithTempDir(delegate(string dir)
+            {
+                File.WriteAllText(Path.Combine(dir, StoryFile.FileName), json);
+
+                bool loadedFromFile;
+                Story[] roundTripped = MadLib.Program.LoadStories(dir, out loadedFromFile);
+
+                AssertTrue(loadedFromFile, "Round-trip default pack loads from stories.json");
+                AssertEqual(builtIn.Length, roundTripped.Length, "Round-trip preserves story count");
+                for (int i = 0; i < builtIn.Length; i++)
+                {
+                    AssertEqual(builtIn[i].Title, roundTripped[i].Title, "Round-trip preserves title for story #" + (i + 1));
+                    AssertEqual(builtIn[i].Slots.Length, roundTripped[i].Slots.Length, "Round-trip preserves slot count for " + builtIn[i].Title);
+                    AssertEqual(builtIn[i].Lines.Length, roundTripped[i].Lines.Length, "Round-trip preserves line count for " + builtIn[i].Title);
+                    for (int s = 0; s < builtIn[i].Slots.Length; s++)
+                    {
+                        AssertEqual(builtIn[i].Slots[s].Prompt, roundTripped[i].Slots[s].Prompt, "Round-trip preserves slot prompt in " + builtIn[i].Title);
+                        AssertEqual(builtIn[i].Slots[s].Name, roundTripped[i].Slots[s].Name, "Round-trip preserves slot name in " + builtIn[i].Title);
+                    }
+                    for (int l = 0; l < builtIn[i].Lines.Length; l++)
+                    {
+                        AssertEqual(builtIn[i].Lines[l], roundTripped[i].Lines[l], "Round-trip preserves line in " + builtIn[i].Title);
+                    }
+                }
+            });
+        }
+
+        static void WithTempDir(Action<string> action)
+        {
+            string dir = Path.Combine(Path.GetTempPath(), "madlib-test-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(dir);
+            try
+            {
+                action(dir);
+            }
+            finally
+            {
+                if (Directory.Exists(dir))
+                {
+                    Directory.Delete(dir, true);
+                }
+            }
+        }
+
         // ---- Assertion helpers (zero dependencies, exit 1 on first fail) ----
 
         static void AssertEqual(string expected, string actual, string label)
@@ -360,6 +640,21 @@ namespace MadLib.Tests
                 Fail(label + ": expected \"" + haystack + "\" to contain \"" + needle + "\"");
             }
             assertions++;
+        }
+
+        static string AssertFails(Action action, string label)
+        {
+            try
+            {
+                action();
+            }
+            catch (InvalidOperationException ex)
+            {
+                assertions++;
+                return ex.Message;
+            }
+            Fail(label + ": expected InvalidOperationException, but nothing was thrown");
+            return null;
         }
 
         static void Fail(string message)

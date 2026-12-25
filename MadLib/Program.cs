@@ -1,4 +1,6 @@
 ﻿using System;
+using System.IO;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 
 namespace MadLib
@@ -133,6 +135,202 @@ namespace MadLib
         }
     }
 
+    // Loads and validates an external stories.json pack placed next to the
+    // executable (issue #32). If the file is missing, callers fall back to the
+    // embedded default stories in Program.GetStories(). If the file exists but
+    // cannot be read, parsed, or validated, this fails loudly with an
+    // InvalidOperationException instead of returning a half-built pack.
+    internal static class StoryFile
+    {
+        public const string FileName = "stories.json";
+
+        public static Story[] Load(string baseDirectory, out bool loadedFromFile)
+        {
+            string path = string.IsNullOrEmpty(baseDirectory)
+                ? FileName
+                : Path.Combine(baseDirectory, FileName);
+
+            if (!File.Exists(path))
+            {
+                loadedFromFile = false;
+                return Program.GetStories();
+            }
+
+            string json;
+            try
+            {
+                json = File.ReadAllText(path);
+            }
+            catch (IOException ex)
+            {
+                throw new InvalidOperationException(
+                    "Could not read " + FileName + ": " + ex.Message, ex);
+            }
+            catch (UnauthorizedAccessException ex)
+            {
+                throw new InvalidOperationException(
+                    "Could not read " + FileName + ": " + ex.Message, ex);
+            }
+
+            Story[] stories = Parse(json);
+            loadedFromFile = true;
+            return stories;
+        }
+
+        public static Story[] Parse(string json)
+        {
+            if (json == null)
+            {
+                throw new InvalidOperationException(
+                    "Failed to parse " + FileName + ": content was null.");
+            }
+
+            JsonDocument doc;
+            try
+            {
+                doc = JsonDocument.Parse(json);
+            }
+            catch (JsonException ex)
+            {
+                throw new InvalidOperationException(
+                    "Failed to parse " + FileName + ": " + ex.Message, ex);
+            }
+
+            using (doc)
+            {
+                JsonElement root = doc.RootElement;
+                if (root.ValueKind != JsonValueKind.Object)
+                {
+                    throw new InvalidOperationException(
+                        FileName + " must contain a top-level JSON object with a \"stories\" array.");
+                }
+
+                JsonElement storiesElement;
+                if (!root.TryGetProperty("stories", out storiesElement)
+                    || storiesElement.ValueKind != JsonValueKind.Array)
+                {
+                    throw new InvalidOperationException(
+                        FileName + " must contain a top-level \"stories\" array.");
+                }
+
+                int storyCount = storiesElement.GetArrayLength();
+                if (storyCount == 0)
+                {
+                    throw new InvalidOperationException(
+                        FileName + " must contain at least one story.");
+                }
+
+                Story[] stories = new Story[storyCount];
+                for (int i = 0; i < storyCount; i++)
+                {
+                    stories[i] = ParseStory(storiesElement[i], i + 1);
+                }
+                return stories;
+            }
+        }
+
+        private static Story ParseStory(JsonElement element, int storyNumber)
+        {
+            if (element.ValueKind != JsonValueKind.Object)
+            {
+                throw new InvalidOperationException(
+                    "Story #" + storyNumber + " in " + FileName + " must be a JSON object.");
+            }
+
+            JsonElement titleElement;
+            if (!element.TryGetProperty("title", out titleElement)
+                || titleElement.ValueKind != JsonValueKind.String
+                || string.IsNullOrWhiteSpace(titleElement.GetString()))
+            {
+                throw new InvalidOperationException(
+                    "Story #" + storyNumber + " in " + FileName + " must have a non-empty \"title\".");
+            }
+            string title = titleElement.GetString();
+
+            JsonElement slotsElement;
+            if (!element.TryGetProperty("slots", out slotsElement)
+                || slotsElement.ValueKind != JsonValueKind.Array
+                || slotsElement.GetArrayLength() == 0)
+            {
+                throw new InvalidOperationException(
+                    "Story \"" + title + "\" must have a non-empty \"slots\" array.");
+            }
+
+            int slotCount = slotsElement.GetArrayLength();
+            Slot[] slots = new Slot[slotCount];
+            for (int i = 0; i < slotCount; i++)
+            {
+                JsonElement slotElement = slotsElement[i];
+                if (slotElement.ValueKind != JsonValueKind.Object)
+                {
+                    throw new InvalidOperationException(
+                        "Story \"" + title + "\" slot #" + (i + 1) + " must be a JSON object.");
+                }
+
+                JsonElement promptElement;
+                if (!slotElement.TryGetProperty("prompt", out promptElement)
+                    || promptElement.ValueKind != JsonValueKind.String
+                    || string.IsNullOrWhiteSpace(promptElement.GetString()))
+                {
+                    throw new InvalidOperationException(
+                        "Story \"" + title + "\" slot #" + (i + 1) + " must have a non-empty \"prompt\".");
+                }
+
+                JsonElement nameElement;
+                if (!slotElement.TryGetProperty("name", out nameElement)
+                    || nameElement.ValueKind != JsonValueKind.String
+                    || string.IsNullOrWhiteSpace(nameElement.GetString()))
+                {
+                    throw new InvalidOperationException(
+                        "Story \"" + title + "\" slot #" + (i + 1) + " must have a non-empty \"name\".");
+                }
+
+                string name = nameElement.GetString();
+                if (!Regex.IsMatch(name, "^[A-Za-z]+$"))
+                {
+                    throw new InvalidOperationException(
+                        "Story \"" + title + "\" has invalid slot name \"" + name
+                        + "\" (slot names must contain letters A-Z only).");
+                }
+
+                for (int k = 0; k < i; k++)
+                {
+                    if (slots[k].Name == name)
+                    {
+                        throw new InvalidOperationException(
+                            "Story \"" + title + "\" has duplicate slot name \"" + name + "\".");
+                    }
+                }
+
+                slots[i] = new Slot(promptElement.GetString(), name);
+            }
+
+            JsonElement linesElement;
+            if (!element.TryGetProperty("lines", out linesElement)
+                || linesElement.ValueKind != JsonValueKind.Array
+                || linesElement.GetArrayLength() == 0)
+            {
+                throw new InvalidOperationException(
+                    "Story \"" + title + "\" must have a non-empty \"lines\" array.");
+            }
+
+            int lineCount = linesElement.GetArrayLength();
+            string[] lines = new string[lineCount];
+            for (int i = 0; i < lineCount; i++)
+            {
+                JsonElement lineElement = linesElement[i];
+                if (lineElement.ValueKind != JsonValueKind.String)
+                {
+                    throw new InvalidOperationException(
+                        "Story \"" + title + "\" line #" + (i + 1) + " must be a string.");
+                }
+                lines[i] = lineElement.GetString();
+            }
+
+            return new Story(title, slots, lines);
+        }
+    }
+
     internal class Program
     {
         // The stories, as data (issue #16, #17). Adding a story is now just
@@ -201,6 +399,19 @@ namespace MadLib
                         "and it grumbled back into the {place}.",   // The same word can be used more than once.
                     }),
             };
+        }
+
+        // Loads stories from stories.json in baseDirectory when present, or
+        // falls back to the embedded default stories from GetStories() (issue #32).
+        internal static Story[] LoadStories(string baseDirectory)
+        {
+            bool loadedFromFile;
+            return LoadStories(baseDirectory, out loadedFromFile);
+        }
+
+        internal static Story[] LoadStories(string baseDirectory, out bool loadedFromFile)
+        {
+            return StoryFile.Load(baseDirectory, out loadedFromFile);
         }
 
         // Reads one word of input for the game.
@@ -290,15 +501,21 @@ namespace MadLib
         static void Main(string[] args)
         {
             Story[] stories;
+            bool loadedFromFile;
             try
             {
-                stories = GetStories();
+                stories = LoadStories(AppContext.BaseDirectory, out loadedFromFile);
             }
             catch (InvalidOperationException ex)
             {
                 Console.Error.WriteLine(ex.Message);
                 Environment.Exit(1);
                 return;
+            }
+
+            if (!loadedFromFile)
+            {
+                Console.WriteLine("stories.json not found — using the built-in default stories.");
             }
 
             while (true)
