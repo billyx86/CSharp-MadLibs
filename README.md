@@ -7,9 +7,9 @@ There are three stories to choose from, each with its own set of slots.
 
 It was written as a beginner exercise in C#, so it is a single file with
 deliberately simple, heavily-commented code. The stories themselves are defined
-as data (a title, a list of slots, and the template lines), so adding a new
-story is just adding another entry to the `GetStories()` array — the game loop
-does not change.
+as data (a title, a list of slots, and the template lines), so you can drop a
+custom `stories.json` next to the executable (or fall back to the 3 built-in
+stories in `GetStories()`) — the game loop does not change.
 
 ## Requirements
 
@@ -106,11 +106,59 @@ and it grumbled back into the cave.
 
 ## Input
 
-You are asked for a story — its **number** (`1` up to the number of stories
-currently in `GetStories()`, the canonical form), or its **title**, or a
-**unique prefix** of a title, all case-insensitive — then a word for each
-slot in that story. The prompts are plain text, so any word works — the
-funnier the word, the funnier the story.
+You are asked for a story — its **number** (`1` up to the number of loaded
+stories, the canonical form), or its **title**, or a **unique prefix** of a
+title, all case-insensitive — then a word for each slot in that story. The
+prompts are plain text, so any word works — the funnier the word, the funnier
+the story.
+
+## Adding a story
+
+At startup, the program looks for a `stories.json` file **next to the
+executable** (`AppContext.BaseDirectory` — for example
+`MadLib/bin/Debug/net8.0/stories.json` or
+`MadLib/bin/Debug/net472/stories.json`).
+
+- **Default fallback**: no `stories.json` is shipped with the repository (it is
+  your own story pack file). If `stories.json` is not present, the game prints
+  `stories.json not found — using the built-in default stories.` and uses the 3
+  embedded stories from `GetStories()`.
+- **Schema**: a JSON object with a `"stories"` array. Each story has a
+  `"title"`, a `"slots"` array of `{ "prompt", "name" }` objects, and a
+  `"lines"` array of template strings using `{token}` placeholders. Unknown
+  extra top-level, story, or slot keys are ignored for forward compatibility.
+- **Slot names**: slot names must be ASCII letters only (`[A-Za-z]+`), matching
+  the `{[A-Za-z]+}` placeholders scanned in template lines.
+
+Minimal 1-slot `stories.json`:
+
+```json
+{
+  "stories": [
+    {
+      "title": "Space Picnic",
+      "slots": [
+        { "prompt": "Enter an adjective: ", "name": "adjective" }
+      ],
+      "lines": [
+        "We packed a {adjective} lunch in orbit."
+      ]
+    }
+  ]
+}
+```
+
+- **Validation (loud failure)**: if `stories.json` exists, it is read, parsed,
+  and validated completely before the game starts — never half-loaded. Any of
+  the following prints an error to `stderr` naming the story (and bad token or
+  slot when applicable) and exits with code `1`:
+  - unreadable file (I/O or permission error),
+  - malformed JSON, wrong top-level shape, or an empty `"stories"` array,
+  - a missing or empty `"title"`,
+  - an empty `"slots"` or `"lines"` array,
+  - a slot with a missing/empty `"prompt"` or `"name"`, or a non-letter `"name"`,
+  - duplicate slot names within the same story,
+  - a `{token}` in `"lines"` that does not match any slot in that story.
 
 ## Edge cases
 
@@ -128,27 +176,47 @@ funnier the word, the funnier the story.
 - **Play again** accepts yes case-insensitively and trimmed (`y`, `Y`, `yes`,
   ` y ` all play again); anything else ends the game.
 
+## Layout
+
+- `MadLib/Program.cs` — the console game, `Slot`/`Story` data model, embedded
+  default stories (`GetStories()`), and `stories.json` loader/validator
+  (`StoryFile` / `LoadStories`).
+- `MadLib/MadLib.csproj` — multi-target SDK project (`net472` + `net8.0`, with
+  `System.Text.Json` referenced for `net472`).
+- `MadLib.Tests/Program.cs` — zero-dependency console unit test suite.
+- `tests/smoke.sh` — shared POSIX `sh` cross-platform smoke runner used locally
+  and by both CI jobs.
+- `.github/workflows/ci.yml` — Linux (`net8.0`) and Windows (`net472`) CI jobs.
+
 ## Tests
 
 The repository includes a zero-dependency unit test project (`MadLib.Tests`,
-**80 assertions**) that exercises `Story.Fill`, `Story.CheckSlots` /
-`Story.FindUnknownTokens`, `Program.FindStory`, and `Program.IsYes` directly
-without running `Main`:
+**177 assertions**) that exercises `Story.Fill`, `Story.CheckSlots` /
+`Story.FindUnknownTokens`, `Program.FindStory`, `Program.IsYes`, and
+`Program.LoadStories` (fallback, valid fixtures, unknown tokens, duplicate
+slots, invalid shapes/malformed JSON, and embedded-pack JSON round-trip)
+directly without running `Main`:
 
 ```sh
-dotnet run --project MadLib.Tests
+dotnet run --project MadLib.Tests/MadLib.Tests.csproj
 ```
 
-The [CI workflow](.github/workflows/ci.yml) builds the program with the
-.NET SDK (`dotnet build`), runs the `MadLib.Tests` unit suite, and runs smoke
-tests that check each story fills its slots correctly, that a story can be
-picked by number or title, that a word containing a slot token is kept
-verbatim, that a story with an unknown token fails loudly at startup, that an
-end-of-file input ends cleanly rather than producing an empty story, and that
-invalid story choices, empty words, and yes-like play-again answers are
-handled as described in [Edge cases](#edge-cases). Both `net8.0` and `net472`
-targets are exercised in CI: the Linux job runs the `net8.0` build and the
-Windows job runs the `net472` executable through the same smoke inputs.
+End-to-end smoke checks live in the shared cross-platform runner
+[`tests/smoke.sh`](tests/smoke.sh), which normalizes CRLF output and checks
+every built-in story, title/prefix selection, play-again handling, EOF
+behavior, empty-word re-prompting, whitespace trimming, verbatim token words,
+runtime `stories.json` loading/errors, and loud startup failure on unknown
+tokens:
+
+```sh
+sh tests/smoke.sh "dotnet MadLib/bin/Debug/net8.0/MadLib.dll"
+```
+
+The [CI workflow](.github/workflows/ci.yml) builds both targets with the .NET
+SDK (`dotnet build`), runs the `MadLib.Tests` unit suite on Linux, and invokes
+the same `tests/smoke.sh` script in both jobs: the Linux job drives the
+`net8.0` build via `dotnet`, and the Windows job drives the `net472` executable
+(`MadLib/bin/Debug/net472/MadLib.exe`) through the exact same smoke runner.
 
 ## License
 
